@@ -1,0 +1,214 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+
+// --- Config ---
+const PER_PAGE = 10;
+const USE_SEARCH = false;
+const SEARCH_QUERY = "nature";
+
+// Set your Pexels API key here (hardcoded for demo)
+const HARDCODED_PEXELS_KEY = "dwbjWs30NNKLOBn9xkz559igC3uhx31Z61yVXpeIVfSWei2s8k3suWnb";
+
+const PEXELS_KEY = HARDCODED_PEXELS_KEY;
+
+const buildPexelsUrl = (page) =>
+  USE_SEARCH
+    ? `https://api.pexels.com/videos/search?query=${encodeURIComponent(SEARCH_QUERY)}&per_page=${PER_PAGE}&page=${page}`
+    : `https://api.pexels.com/videos/popular?per_page=${PER_PAGE}&page=${page}`;
+
+const SAMPLE_VIDEOS = [
+  "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
+];
+
+function extractPexelsMp4Url(video) {
+  try {
+    const mp4s = (video.video_files || []).filter(
+      (f) => f.file_type === "video/mp4" && f.link
+    );
+    if (!mp4s.length) return null;
+    mp4s.sort((a, b) => (b.height || 0) - (a.height || 0));
+    return mp4s[0].link;
+  } catch {
+    return null;
+  }
+}
+
+const unique = (arr) => Array.from(new Set(arr.filter(Boolean)));
+
+function fallbackBatch(count = PER_PAGE) {
+  return Array.from({ length: count }, (_, i) => {
+    const base = SAMPLE_VIDEOS[i % SAMPLE_VIDEOS.length];
+    return `${base}#t=${Math.random().toFixed(3)}`;
+  });
+}
+
+function VideoCard({ src, active, soundOn, index, onAutoplayBlocked }) {
+  const ref = useRef(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.setAttribute("playsinline", "true");
+    el.setAttribute("webkit-playsinline", "true");
+    el.muted = !soundOn;
+
+    const tryPlay = async () => {
+      try {
+        await el.play();
+      } catch {
+        try {
+          el.muted = true;
+          await el.play();
+        } catch {
+          onAutoplayBlocked?.(index);
+        }
+      }
+    };
+
+    if (active) tryPlay();
+    else el.pause();
+  }, [active, soundOn, index, onAutoplayBlocked]);
+
+  return (
+    <div className="h-screen w-full snap-start relative overflow-hidden">
+      <video
+        ref={ref}
+        src={src}
+        className="h-full w-full object-cover select-none"
+        playsInline
+        loop
+        autoPlay
+        muted={!soundOn}
+        preload="metadata"
+        onError={() => console.warn("Video failed to load:", src)}
+      />
+      <div className="absolute right-3 bottom-3 text-white/90 text-xs bg-black/40 rounded-2xl px-2 py-1 backdrop-blur">
+        Clip #{index + 1}
+      </div>
+    </div>
+  );
+}
+
+export default function VerticalVideoApp() {
+  const containerRef = useRef(null);
+  const sentinelRef = useRef(null);
+
+  const [soundOn, setSoundOn] = useState(false);
+  const [showSoundGate, setShowSoundGate] = useState(true);
+  const [autoplayBlockedAt, setAutoplayBlockedAt] = useState(null);
+
+  const [videos, setVideos] = useState([]);
+  const [page, setPage] = useState(1);
+  const [activeIdx, setActiveIdx] = useState(0);
+
+  const fetchVideos = useCallback(async (p) => {
+    try {
+      if (!PEXELS_KEY) throw new Error("No Pexels API key set");
+      const url = buildPexelsUrl(p);
+      console.log("Fetching from Pexels:", url);
+      const res = await fetch(url, {
+        headers: { Authorization: PEXELS_KEY },
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(`HTTP ${res.status}: ${errText}`);
+      }
+      const data = await res.json();
+      console.log("Pexels API response:", data);
+      const parsed = unique(
+        (data.videos || []).map(extractPexelsMp4Url).filter(Boolean)
+      );
+      if (!parsed.length) throw new Error("No videos found in Pexels response");
+      setVideos((prev) => unique([...prev, ...parsed]));
+    } catch (err) {
+      console.error("Error fetching videos", err);
+      setVideos((prev) => unique([...prev, ...fallbackBatch()]));
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchVideos(page);
+  }, [page, fetchVideos]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        const best = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+        if (best) setActiveIdx(parseInt(best.target.getAttribute("data-idx")));
+      },
+      { root: container, threshold: 0.5 }
+    );
+    container.querySelectorAll("[data-idx]").forEach((n) => io.observe(n));
+    return () => io.disconnect();
+  }, [videos.length]);
+
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    const container = containerRef.current;
+    if (!sentinel || !container) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setPage((p) => p + 1);
+      },
+      { root: container, threshold: 0.01 }
+    );
+    io.observe(sentinel);
+    return () => io.disconnect();
+  }, []);
+
+  const enableSound = useCallback(() => {
+    setSoundOn(true);
+    setShowSoundGate(false);
+  }, []);
+
+  const handleFirstTapStart = useCallback(() => {
+    if (autoplayBlockedAt == null) return;
+    const v = containerRef.current?.querySelector(
+      `[data-idx="${autoplayBlockedAt}"] video`
+    );
+    v?.play().catch(() => {});
+    setAutoplayBlockedAt(null);
+  }, [autoplayBlockedAt]);
+
+  return (
+    <div className="relative h-screen w-screen overflow-hidden bg-black text-white">
+      <div
+        ref={containerRef}
+        className="h-screen w-full overflow-y-scroll snap-y snap-mandatory scroll-smooth touch-pan-y"
+        style={{ WebkitOverflowScrolling: "touch" }}
+        onPointerDown={handleFirstTapStart}
+      >
+        {videos.map((src, i) => (
+          <section key={i} data-idx={i} className="h-screen w-full snap-start relative">
+            <VideoCard
+              src={src}
+              active={i === activeIdx}
+              soundOn={soundOn}
+              index={i}
+              onAutoplayBlocked={setAutoplayBlockedAt}
+            />
+          </section>
+        ))}
+        <div ref={sentinelRef} className="h-[1px] w-full" />
+      </div>
+
+      {showSoundGate && (
+        <button
+          onClick={enableSound}
+          className="absolute inset-0 flex items-center justify-center bg-black/60 backdrop-blur-sm"
+        >
+          <div className="flex flex-col items-center gap-3 px-6 py-4 rounded-2xl bg-white/10 border border-white/20">
+            <div className="text-lg font-semibold">Tippe, um Ton zu aktivieren</div>
+          </div>
+        </button>
+      )}
+    </div>
+  );
+}
